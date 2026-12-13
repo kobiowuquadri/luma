@@ -128,7 +128,8 @@ export function useReadAloud(readingId: string, doc: ReadingDocument | null, lan
             releasePlayer();
             const pl = createAudioPlayer(uri);
             player.current = pl;
-            pl.playbackRate = rate;
+            // A method call: the property is read-only on Android at runtime.
+            pl.setPlaybackRate(rate);
             const sub = pl.addListener('playbackStatusUpdate', (s) => {
               if (s.didJustFinish || my !== token.current) {
                 sub.remove();

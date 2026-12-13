@@ -18,7 +18,7 @@ import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // Opening a reading from a notification or link still has the tabs behind it.
-export const unstable_settings = { initialRouteName: '(tabs)' };
+export const unstable_settings = { anchor: '(tabs)' };
 
 // SunSafe reminders are shown even while LUMA is open.
 Notifications.setNotificationHandler({

@@ -325,7 +325,8 @@ export default function AskScreen() {
     await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false }).catch(() => {});
     const pl = createAudioPlayer(uri);
     player.current = pl;
-    pl.playbackRate = t.profile.speechRate;
+    // A method call: the property is read-only on Android at runtime.
+    pl.setPlaybackRate(t.profile.speechRate);
     pl.addListener('playbackStatusUpdate', (s) => {
       if (s.didJustFinish && player.current === pl) {
         stopAudio();
