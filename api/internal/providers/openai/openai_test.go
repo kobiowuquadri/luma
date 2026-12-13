@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,54 @@ func TestAnswerTimeout(t *testing.T) {
 	var e *apierr.Error
 	if !errors.As(err, &e) || e.Kind != apierr.KindProviderTimeout || !e.Retryable {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReadPageSendsImageAndParsesPage(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[
+		  {"type":"output_text","text":"{\"readable\":true,\"title\":\"Factorisation\",\"language\":\"en\",\"blocks\":[{\"kind\":\"math\",\"lines\":[{\"text\":\"x² + 5x + 6 = 0\",\"spoken\":\"x squared plus 5 x plus 6 equals 0\",\"unclear_words\":[]}]}]}"}
+		]}]}`)
+	}))
+	defer srv.Close()
+
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3}
+	page, err := New(srv.URL, "k", "gpt-6-luna", "low", 6000, 5*time.Second).ReadPage(context.Background(), jpeg, "image/jpeg", "board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Readable || page.Title != "Factorisation" || page.Blocks[0].Lines[0].Spoken == "" {
+		t.Fatalf("page = %+v", page)
+	}
+	if got["store"] != false {
+		t.Fatalf("store must be false, got %v", got["store"])
+	}
+	if !strings.Contains(got["instructions"].(string), "classroom board") {
+		t.Errorf("board instructions not used")
+	}
+	parts := got["input"].([]any)[0].(map[string]any)["content"].([]any)
+	img := parts[1].(map[string]any)
+	if img["type"] != "input_image" || img["detail"] != "high" || img["image_url"] != "data:image/jpeg;base64,/9j/4AECAw==" {
+		t.Fatalf("image part = %v", img)
+	}
+	format := got["text"].(map[string]any)["format"].(map[string]any)
+	if format["name"] != "luma_page" || format["strict"] != true {
+		t.Fatalf("format = %v", format)
+	}
+}
+
+func TestReadPageRefusalIsStudentFacing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]}`)
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, "k", "m", "", 500, 5*time.Second).ReadPage(context.Background(), []byte{1}, "image/jpeg", "page")
+	e := apierr.As(err)
+	if e.Kind != apierr.KindProviderRejected || !strings.Contains(e.Message, "offline reading") {
+		t.Fatalf("err = %+v", e)
 	}
 }

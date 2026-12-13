@@ -15,7 +15,8 @@ import kotlinx.coroutines.withContext
  *   Decodes the photo, applies EXIF orientation, scales it so the longest
  *   side is at most maxDimension, saves an upright JPEG without metadata to
  *   outputPath (inside the app's private files), measures blur/glare/light,
- *   then runs ML Kit Text Recognition v2 (bundled Latin model) on it.
+ *   then runs ML Kit Text Recognition v2 (bundled Latin model) on it. A weak
+ *   first read gets a second read of a cleaned-up copy (Enhance.kt).
  *   Bounding boxes are in the saved image's pixel coordinates.
  *
  * listVoicesAsync() -> JSON string

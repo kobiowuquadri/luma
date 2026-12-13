@@ -4,9 +4,13 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Asset } from 'expo-asset';
 import { useSQLiteContext } from 'expo-sqlite';
 import { isOcrAvailable } from '../../modules/luma-ocr';
+import { ApiError } from '@/ask/api';
+import { useOnline } from '@/ask/OnlineProvider';
 import { announce } from '@/lib/a11y';
+import { deleteCacheFile } from '@/lib/files';
+import { newRequestId } from '@/lib/ids';
 import type { CaptureAdvice, CaptureKind } from '@/ocr/advice';
-import { pickImage, processImage, type PickSource } from '@/ocr/scan';
+import { pickImage, processImage, type PickSource, type ReadEngine } from '@/ocr/scan';
 import { useTheme } from '@/theme/ThemeProvider';
 import { AppText } from '@/ui/AppText';
 import { Button } from '@/ui/Button';
@@ -23,7 +27,7 @@ type Phase =
   | { phase: 'empty'; advice: CaptureAdvice | null }
   | { phase: 'cancelled' }
   | { phase: 'denied'; canAskAgain: boolean }
-  | { phase: 'error'; message: string }
+  | { phase: 'error'; message: string; retryable: boolean }
   | { phase: 'unavailable' };
 
 const BOARD_TIPS = [
@@ -33,18 +37,78 @@ const BOARD_TIPS = [
   'Diagrams stay on the photo. Open the photo in the reader to zoom in.',
 ];
 
+/** The photo being read, kept until it is saved so Ask LUMA can try it if the phone could not. */
+interface Photo {
+  uri: string;
+  keep: boolean;
+  /** Reused when the same photo is sent again, so a retry is not paid twice. */
+  requestId: string;
+}
+
 export default function ScanScreen() {
   const params = useLocalSearchParams<{ source?: string; kind?: string; uri?: string }>();
   const kind: CaptureKind = params.kind === 'board' ? 'board' : 'page';
   const initialSource: Source = (['camera', 'library', 'sample', 'pending'] as const).find((s) => s === params.source) ?? 'camera';
   const db = useSQLiteContext();
   const router = useRouter();
+  const online = useOnline();
   const t = useTheme();
   const lang = t.profile.language;
   const spoken = t.profile.spokenGuidance;
   const [state, setState] = useState<Phase>(kind === 'board' && initialSource === 'camera' ? { phase: 'intro' } : { phase: 'picking' });
   const [lastSource, setLastSource] = useState<Source>(initialSource);
+  // Every scan is read on the phone. 'online' only after the student asks LUMA to read the photo.
+  const [engine, setEngine] = useState<ReadEngine>('device');
   const started = useRef(false);
+  const photo = useRef<Photo | null>(null);
+  // Mirrors photo.current for rendering.
+  const [hasPhoto, setHasPhoto] = useState(false);
+
+  const dropPhoto = useCallback(() => {
+    if (photo.current && !photo.current.keep) deleteCacheFile(photo.current.uri);
+    photo.current = null;
+    setHasPhoto(false);
+  }, []);
+
+  // Leaving the screen deletes a photo that was not saved as a reading.
+  useEffect(() => dropPhoto, [dropPhoto]);
+
+  /** Read the current photo with an engine and open the result. */
+  const read = useCallback(
+    async (withEngine: ReadEngine) => {
+      const p = photo.current;
+      if (!p) return;
+      setEngine(withEngine);
+      setState({ phase: 'processing' });
+      announce(withEngine === 'online' ? 'Sending the photo to Ask LUMA to read. This can take up to a minute.' : 'Reading the page on this phone. Please wait.');
+      playGuidance(lang, 'reading_page', spoken);
+      try {
+        const res = await processImage(db, p.uri, kind, { keepSource: p.keep, engine: withEngine, requestId: p.requestId });
+        if (!res.readingId) {
+          setState({ phase: 'empty', advice: res.advice });
+          if (res.advice) announce(`${res.advice.title}. ${res.advice.instruction}`);
+          playGuidance(lang, res.advice?.promptId ?? 'no_text', spoken);
+          return;
+        }
+        photo.current = null; // saved: processImage removed the cache copy
+        setHasPhoto(false);
+        announce(`Done. ${res.stats.lineCount} lines found.`);
+        playGuidance(lang, 'scan_complete', spoken);
+        router.replace({
+          pathname: '/reading/[id]',
+          params: { id: res.readingId, fresh: '1', ...(res.advice && !res.advice.blocking ? { advice: res.advice.reason } : {}) },
+        });
+      } catch (e) {
+        const message = e instanceof Error && e.message ? e.message : 'Text recognition failed on this image.';
+        const retryable = e instanceof ApiError ? e.retryable : true;
+        // A changed request must not reuse the old key.
+        if (e instanceof ApiError && e.code === 'idempotency_conflict' && photo.current) photo.current.requestId = newRequestId();
+        setState({ phase: 'error', message, retryable });
+        announce(`Reading did not work. ${message}`);
+      }
+    },
+    [db, kind, lang, router, spoken],
+  );
 
   const run = useCallback(
     async (src: Source) => {
@@ -53,6 +117,7 @@ export default function ScanScreen() {
         setState({ phase: 'unavailable' });
         return;
       }
+      dropPhoto();
       let uri: string | null = null;
       let keep = false;
       if (src === 'sample') {
@@ -80,39 +145,21 @@ export default function ScanScreen() {
           return;
         }
         if (r.kind === 'error') {
-          setState({ phase: 'error', message: r.message });
+          setState({ phase: 'error', message: r.message, retryable: true });
           return;
         }
         uri = r.uri;
       }
       if (!uri) {
-        setState({ phase: 'error', message: 'The image could not be found. Try again.' });
+        setState({ phase: 'error', message: 'The image could not be found. Try again.', retryable: true });
         return;
       }
-      setState({ phase: 'processing' });
-      announce('Reading the page. Please wait.');
-      playGuidance(lang, 'reading_page', spoken);
-      try {
-        const res = await processImage(db, uri, kind, keep);
-        if (!res.readingId) {
-          setState({ phase: 'empty', advice: res.advice });
-          if (res.advice) announce(`${res.advice.title}. ${res.advice.instruction}`);
-          playGuidance(lang, res.advice?.promptId ?? 'no_text', spoken);
-          return;
-        }
-        announce(`Scan complete. ${res.stats.lineCount} lines found.`);
-        playGuidance(lang, 'scan_complete', spoken);
-        router.replace({
-          pathname: '/reading/[id]',
-          params: { id: res.readingId, fresh: '1', ...(res.advice && !res.advice.blocking ? { advice: res.advice.reason } : {}) },
-        });
-      } catch (e) {
-        const message = e instanceof Error && e.message ? e.message : 'Text recognition failed on this image.';
-        setState({ phase: 'error', message });
-        announce(`Scan failed. ${message}`);
-      }
+      photo.current = { uri, keep, requestId: newRequestId() };
+      setHasPhoto(true);
+      // A new photo is always read on the phone first.
+      await read('device');
     },
-    [db, kind, lang, params.uri, router, spoken],
+    [dropPhoto, kind, lang, params.uri, read, spoken],
   );
 
   // Any button press counts as the start, so the automatic first run below
@@ -128,14 +175,26 @@ export default function ScanScreen() {
     void run(initialSource);
   }, [initialSource, run, state.phase]);
 
+  const canReadOnline = online.pageReading.available;
   const title = kind === 'board' ? 'Scan a board' : lastSource === 'library' ? 'Open an image' : 'Scan a page';
-  const retryButtons = (
+  const retakeButtons = (
     <View style={{ gap: t.space(3) }}>
-      <Button size="large" icon="camera" label={kind === 'board' ? 'Photograph the board again' : 'Take a photo'} onPress={() => begin('camera')} />
+      <Button size="large" icon="camera" label={kind === 'board' ? 'Photograph the board again' : 'Take a new photo'} onPress={() => begin('camera')} />
       <Button variant="secondary" icon="image" label="Choose an image instead" onPress={() => begin('library')} />
-      <Button variant="quiet" label="Back to home" onPress={() => router.replace('/')} />
     </View>
   );
+  const backHome = <Button variant="quiet" label="Back to home" onPress={() => router.replace('/')} />;
+  // Offered only after the phone has tried, and only when the student chooses it.
+  const askLumaToRead =
+    hasPhoto && engine === 'device' && canReadOnline ? (
+      <Card tone="soft">
+        <AppText weight="bold">Handwriting or maths?</AppText>
+        <AppText>
+          You are online, so Ask LUMA can try to read handwriting, equations and diagrams from this photo. This sends the photo to the LUMA server, which asks OpenAI to read it. The LUMA server does not save the photo.
+        </AppText>
+        <Button variant="secondary" icon="math" label="Ask LUMA to read it" onPress={() => void read('online')} />
+      </Card>
+    ) : null;
 
   return (
     <Screen title={title}>
@@ -159,13 +218,14 @@ export default function ScanScreen() {
         <View accessibilityLiveRegion="polite" style={{ alignItems: 'center', gap: t.space(4), paddingVertical: t.space(10) }}>
           <ActivityIndicator size="large" color={t.palette.accent} />
           <AppText variant="title" style={{ textAlign: 'center' }}>
-            {state.phase === 'processing' ? 'Reading the page…' : 'Waiting for the photo…'}
+            {state.phase === 'processing' ? (engine === 'online' ? 'Ask LUMA is reading the writing…' : 'Reading the page…') : 'Waiting for the photo…'}
           </AppText>
           {state.phase === 'processing' ? (
             <AppText tone="muted" style={{ textAlign: 'center' }}>
-              This happens on your phone and works without internet.
+              {engine === 'online' ? 'This uses the internet and can take up to a minute.' : 'This happens on your phone and works without internet.'}
             </AppText>
           ) : null}
+          {state.phase === 'picking' ? <Button variant="quiet" label="Cancel" onPress={() => router.back()} /> : null}
         </View>
       ) : null}
 
@@ -176,14 +236,17 @@ export default function ScanScreen() {
             title={state.advice?.title ?? 'No words were found'}
             message={state.advice?.instruction ?? 'Fill the screen with the page and keep the words the right way up. Then take the photo again.'}
           />
-          {retryButtons}
+          {retakeButtons}
+          {askLumaToRead}
+          {backHome}
         </>
       ) : null}
 
       {state.phase === 'cancelled' ? (
         <>
           <Banner tone="info" title={lastSource === 'library' ? 'No image was chosen' : 'No photo was taken'} message="Nothing was saved." />
-          {retryButtons}
+          {retakeButtons}
+          {backHome}
         </>
       ) : null}
 
@@ -192,7 +255,7 @@ export default function ScanScreen() {
           <Banner
             tone="warning"
             title="Camera permission is off"
-            message="LUMA needs the camera to photograph pages. The photo stays on your phone. You can also choose an image that is already on your phone."
+            message="LUMA needs the camera to photograph pages. You can also choose an image that is already on your phone."
           />
           {state.canAskAgain ? (
             <Button size="large" icon="camera" label="Allow camera and try again" onPress={() => begin('camera')} />
@@ -205,9 +268,12 @@ export default function ScanScreen() {
 
       {state.phase === 'error' ? (
         <>
-          <Banner tone="error" title="The scan did not work" message={state.message} />
-          <Button size="large" icon="refresh" label="Try again" onPress={() => run(lastSource === 'pending' ? 'camera' : lastSource)} />
-          <Button variant="quiet" label="Back to home" onPress={() => router.replace('/')} />
+          <Banner tone="error" title={engine === 'online' ? 'Ask LUMA could not read it' : 'The scan did not work'} message={state.message} />
+          {hasPhoto && state.retryable ? <Button size="large" icon="refresh" label="Try again" onPress={() => void read(engine)} /> : null}
+          {!hasPhoto ? <Button size="large" icon="refresh" label="Try again" onPress={() => begin(lastSource === 'pending' ? 'camera' : lastSource)} /> : null}
+          {hasPhoto ? retakeButtons : null}
+          {askLumaToRead}
+          {backHome}
         </>
       ) : null}
 

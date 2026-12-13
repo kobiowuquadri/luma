@@ -25,6 +25,7 @@ import (
 	"luma/api/internal/ask"
 	"luma/api/internal/config"
 	"luma/api/internal/guard"
+	"luma/api/internal/pageread"
 )
 
 // Answerer produces a structured answer from a grounded prompt.
@@ -43,6 +44,12 @@ type Synthesizer interface {
 	Synthesize(ctx context.Context, idemKey, text, voice string) ([]byte, string, error)
 }
 
+// PageReader transcribes a photo of handwriting, maths or a board.
+type PageReader interface {
+	ReadPage(ctx context.Context, image []byte, mediaType, kind string) (pageread.ModelPage, error)
+	Model() string
+}
+
 // VoiceDirectory resolves per-language speech and transcription support.
 type VoiceDirectory interface {
 	VoiceFor(ctx context.Context, lang string) (string, bool)
@@ -57,6 +64,7 @@ type Deps struct {
 	Transcriber Transcriber
 	Synthesizer Synthesizer
 	Voices      VoiceDirectory
+	Reader      PageReader
 }
 
 // Server holds handler state.
@@ -67,6 +75,7 @@ type Server struct {
 	transcriber Transcriber
 	synthesizer Synthesizer
 	voices      VoiceDirectory
+	reader      PageReader
 	idem        *guard.Idempotency
 	devices     *guard.DeviceLimiter
 	budget      *guard.Budget
@@ -91,10 +100,11 @@ func newServer(d Deps) *Server {
 		transcriber: d.Transcriber,
 		synthesizer: d.Synthesizer,
 		voices:      d.Voices,
+		reader:      d.Reader,
 		idem:        guard.NewIdempotency(30*time.Minute, 64<<20),
 		devices:     guard.NewDeviceLimiter(lim.PerDevicePerMinute, lim.PerDevicePerDay),
 		budget: guard.NewBudget(map[string]int{
-			"ask": lim.DailyAsk, "transcribe": lim.DailyTranscribe, "speech": lim.DailySpeech,
+			"ask": lim.DailyAsk, "transcribe": lim.DailyTranscribe, "speech": lim.DailySpeech, "read": lim.DailyRead,
 		}),
 		started: time.Now(),
 	}
@@ -107,9 +117,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/ask", s.ask)
 	mux.HandleFunc("POST /v1/transcribe", s.transcribe)
 	mux.HandleFunc("POST /v1/speech", s.speech)
+	mux.HandleFunc("POST /v1/read", s.read)
 	allowed := map[string]string{
 		"/health": "GET", "/v1/capabilities": "GET",
-		"/v1/ask": "POST", "/v1/transcribe": "POST", "/v1/speech": "POST",
+		"/v1/ask": "POST", "/v1/transcribe": "POST", "/v1/speech": "POST", "/v1/read": "POST",
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if m, ok := allowed[r.URL.Path]; ok {

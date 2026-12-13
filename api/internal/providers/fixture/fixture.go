@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"luma/api/internal/ask"
+	"luma/api/internal/pageread"
 )
 
 // Prefix marks every fixture answer.
@@ -77,6 +78,29 @@ func (Answerer) Answer(_ context.Context, req ask.Request, _ ask.Prompt) (ask.Mo
 		Answer:        fmt.Sprintf("%s The closest line on this page is line %s: \"%s\"", Prefix, strings.TrimPrefix(l.ID, "L"), l.Text),
 		AnswerInPage:  true,
 		SourceLineIDs: []string{l.ID},
+	}, nil
+}
+
+// PageReader returns a fixed, labelled page instead of reading the photo.
+type PageReader struct{}
+
+func (PageReader) Model() string { return "preview-fixture" }
+
+func (PageReader) ReadPage(_ context.Context, _ []byte, _, kind string) (pageread.ModelPage, error) {
+	none := []string{}
+	return pageread.ModelPage{
+		Readable: true,
+		Title:    "Preview fixture page",
+		Language: "en",
+		Blocks: []pageread.ModelBlock{
+			{Kind: pageread.BlockHeading, Lines: []pageread.ModelLine{{Text: Prefix, UnclearWords: none}}},
+			{Kind: pageread.BlockText, Lines: []pageread.ModelLine{{Text: "This text was not read from your " + kind + ". A real reading of handwriting and maths would appear here.", UnclearWords: none}}},
+			{Kind: pageread.BlockMath, Lines: []pageread.ModelLine{
+				{Text: "x² + 5x + 6 = 0", Spoken: "x squared plus 5 x plus 6 equals 0", UnclearWords: none},
+				{Text: "(x + 2)(x + 3) = 0", Spoken: "x plus 2, times x plus 3, equals 0", UnclearWords: none},
+			}},
+			{Kind: pageread.BlockFigure, Lines: []pageread.ModelLine{{Text: "Diagram: a sample shape. A real reading would describe the drawing here.", UnclearWords: none}}},
+		},
 	}, nil
 }
 

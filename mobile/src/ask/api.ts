@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import type { OnlinePage } from '@/ocr/layout';
 import type { LanguageCode } from '@/profile/profile';
 
 /**
@@ -107,7 +108,8 @@ export interface ServerCapabilities {
   version: string;
   /** "preview-fixtures" when the server answers with labelled test fixtures. */
   mode?: "live" | "preview-fixtures";
-  features: { answers: FeatureCap; transcription: FeatureCap; speech: FeatureCap };
+  /** pageReading is missing on servers older than the handwriting reader. */
+  features: { answers: FeatureCap; transcription: FeatureCap; speech: FeatureCap; pageReading?: FeatureCap };
   languages: LanguageCaps[];
   limits: {
     maxQuestionChars: number;
@@ -119,11 +121,13 @@ export interface ServerCapabilities {
     maxSpeechChars: number;
     maxAudioBytes: number;
     maxRecordingSeconds: number;
+    maxImageBytes?: number;
   };
 }
 
 export async function fetchCapabilities(): Promise<ServerCapabilities> {
-  const res = await call('/v1/capabilities', { method: 'GET', timeoutMs: 20000 });
+  // A free Render instance can take about a minute to wake up.
+  const res = await call('/v1/capabilities', { method: 'GET', timeoutMs: 75000 });
   try {
     return (await res.json()) as ServerCapabilities;
   } catch {
@@ -177,6 +181,22 @@ export async function transcribe(recordingUri: string, language: LanguageCode, i
   }
 }
 
+/**
+ * Read a photo of handwriting, maths or a board with LUMA's online page
+ * reader. The photo is uploaded; the server does not store it.
+ */
+export async function readPage(image: File, kind: 'page' | 'board', idempotencyKey: string): Promise<OnlinePage> {
+  const form = new FormData();
+  form.append('image', { uri: image.uri, name: 'page.jpg', type: 'image/jpeg' } as unknown as Blob);
+  form.append('kind', kind);
+  const res = await call('/v1/read', { method: 'POST', body: form, timeoutMs: 150000, idempotencyKey });
+  try {
+    return (await res.json()) as OnlinePage;
+  } catch {
+    throw new ApiError('bad_response', 'LUMA sent an unexpected reply. Try again.', true);
+  }
+}
+
 /** Generate speech and save it to `destination` for offline replay. */
 export async function synthesizeTo(text: string, language: LanguageCode, idempotencyKey: string, destination: File): Promise<File> {
   const res = await call('/v1/speech', {
@@ -205,6 +225,8 @@ export function reasonText(reason: string | undefined, feature: string): string 
       return `${feature} is not offered for this language by the speech service yet.`;
     case 'no_voice_for_language':
       return `No approved voice for this language yet.`;
+    case 'not_supported_by_server':
+      return `${feature} needs a newer LUMA server.`;
     default:
       return `${feature} is not available right now.`;
   }

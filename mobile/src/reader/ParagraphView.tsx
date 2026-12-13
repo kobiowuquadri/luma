@@ -1,13 +1,15 @@
 import { memo } from 'react';
 import { Pressable, Text, View, type TextStyle } from 'react-native';
-import type { DocLine, DocParagraph } from '@/ocr/layout';
+import { keepsLineBreaks, type DocLine, type DocParagraph } from '@/ocr/layout';
 import { useTheme } from '@/theme/ThemeProvider';
-import { fontStyle } from '@/ui/AppText';
+import { AppText, fontStyle } from '@/ui/AppText';
 
 interface Props {
   paragraph: DocParagraph;
   lines: Map<string, DocLine>;
   text: string;
+  /** What TalkBack and read-aloud say, e.g. "x squared" for "x²". */
+  speech?: string;
   highlightLineId: string | null;
   selected: boolean;
   speaking: boolean;
@@ -19,12 +21,16 @@ interface Props {
  * One reflowed paragraph. Lines are nested spans so a single source line can
  * be highlighted; uncertain words are underlined on a tinted background and
  * listed for TalkBack. The selected or spoken paragraph carries LUMA's
- * reading line on its left edge.
+ * reading line on its left edge. Maths keeps one written line per line on a
+ * tinted panel; a picture description is labelled as LUMA's words.
  */
-export const ParagraphView = memo(function ParagraphView({ paragraph, lines, text, highlightLineId, selected, speaking, onPress, onAction }: Props) {
+export const ParagraphView = memo(function ParagraphView({ paragraph, lines, text, speech, highlightLineId, selected, speaking, onPress, onAction }: Props) {
   const t = useTheme();
   const c = t.palette;
   const heading = paragraph.kind === 'heading';
+  const math = paragraph.kind === 'math';
+  const figure = paragraph.kind === 'figure';
+  const breaks = keepsLineBreaks(paragraph.kind);
   const size = heading ? Math.round(t.reader.fontSize * 1.12) : t.reader.fontSize;
   const base: TextStyle = {
     color: c.text,
@@ -40,7 +46,7 @@ export const ParagraphView = memo(function ParagraphView({ paragraph, lines, tex
     const line = lines.get(id);
     if (!line) return null;
     const prev = i > 0 ? lines.get(paragraph.lineIds[i - 1]) : undefined;
-    const sep = i === 0 || prev?.text.endsWith('-') ? '' : ' ';
+    const sep = i === 0 ? '' : breaks ? '\n' : prev?.text.endsWith('-') ? '' : ' ';
     const highlighted = id === highlightLineId;
     const markWords = t.profile.markUncertainWords && line.words.some((w) => w.uncertain);
     let content: React.ReactNode = line.text;
@@ -63,10 +69,11 @@ export const ParagraphView = memo(function ParagraphView({ paragraph, lines, tex
     );
   });
 
+  const said = speech && speech !== text ? speech : text;
   const a11yLabel =
     uncertainWords.length > 0
-      ? `${text}. ${uncertainWords.length} uncertain word${uncertainWords.length === 1 ? '' : 's'}: ${uncertainWords.join(', ')}.`
-      : text;
+      ? `${said}. ${uncertainWords.length} uncertain word${uncertainWords.length === 1 ? '' : 's'}: ${uncertainWords.join(', ')}.`
+      : said;
 
   return (
     <Pressable
@@ -90,8 +97,29 @@ export const ParagraphView = memo(function ParagraphView({ paragraph, lines, tex
           backgroundColor: speaking || selected ? c.accent : 'transparent',
         }}
       />
-      <View style={{ flex: 1, paddingVertical: t.space(1) }}>
-        <Text style={base}>{spans}</Text>
+      <View
+        style={[
+          { flex: 1, paddingVertical: t.space(1) },
+          math || figure
+            ? {
+                paddingHorizontal: t.space(3),
+                paddingVertical: t.space(2.5),
+                borderRadius: t.radius,
+                backgroundColor: math ? c.surface : 'transparent',
+                borderWidth: figure ? 2 : 1,
+                borderStyle: figure ? 'dashed' : 'solid',
+                borderColor: c.border,
+                gap: t.space(1),
+              }
+            : null,
+        ]}
+      >
+        {figure ? (
+          <AppText variant="small" weight="bold" tone="muted" importantForAccessibility="no">
+            Picture description by LUMA
+          </AppText>
+        ) : null}
+        <Text style={math ? [base, { letterSpacing: Math.max(t.reader.letterSpacing, size * 0.03) }] : base}>{spans}</Text>
       </View>
     </Pressable>
   );

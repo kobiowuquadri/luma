@@ -1,5 +1,8 @@
 /**
- * Turns raw ML Kit output into LUMA's reading document:
+ * Builds LUMA's reading document, either from raw ML Kit output (offline) or
+ * from the online page reader for handwriting and maths.
+ *
+ * From ML Kit output it derives:
  *  - a stable reading order (XY-cut over blocks, corrected for page tilt),
  *  - numbered lines L1..Ln that keep their positions on the photo,
  *  - paragraphs that reflow to the screen,
@@ -25,9 +28,15 @@ export interface DocLine {
   box: Box | null;
   confidence: number | null;
   words: DocWord[];
+  /** How to read the line aloud when it differs from the text, e.g. maths. */
+  spoken?: string;
 }
 
-export type ParagraphKind = 'heading' | 'text' | 'list';
+/**
+ * "math" keeps one written line per screen line; "figure" is a description
+ * of a drawing, diagram or table, not text copied from the page.
+ */
+export type ParagraphKind = 'heading' | 'text' | 'list' | 'math' | 'figure';
 
 export interface DocParagraph {
   id: string;
@@ -324,14 +333,110 @@ export function buildDocument(raw: RawRecognition, engine: string): ReadingDocum
   };
 }
 
+/** Result of LUMA's online page reader (POST /v1/read). */
+export interface OnlinePage {
+  readable: boolean;
+  title: string;
+  /** en, yo, ha, ig or pcm; empty when another language or unknown. */
+  language: string;
+  blocks: { kind: string; lines: { text: string; spoken?: string; unclear: string[] }[] }[];
+  lineCount: number;
+  truncated: boolean;
+  model?: string;
+}
+
+/** Engine label prefix for documents read by the online page reader. */
+export const ONLINE_ENGINE = 'online';
+
+export function isOnlineDocument(doc: Pick<ReadingDocument, 'engine'>): boolean {
+  return doc.engine === ONLINE_ENGINE || doc.engine.startsWith(ONLINE_ENGINE + ':');
+}
+
+const KINDS: ParagraphKind[] = ['heading', 'text', 'list', 'math', 'figure'];
+
+function bare(word: string): string {
+  return word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
+/**
+ * Build the reading document from the online page reader. There are no word
+ * positions on the photo, so lines have no boxes; words the reader had to
+ * guess are marked uncertain, like low-confidence words offline.
+ */
+export function buildOnlineDocument(
+  page: OnlinePage,
+  image: { width: number; height: number; quality: PhotoQuality | null },
+): ReadingDocument {
+  const lines: DocLine[] = [];
+  const paragraphs: DocParagraph[] = [];
+  for (const block of page.readable ? page.blocks : []) {
+    const kind = KINDS.includes(block.kind as ParagraphKind) ? (block.kind as ParagraphKind) : 'text';
+    const ids: string[] = [];
+    for (const l of block.lines) {
+      const text = l.text.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const unclear = new Set(l.unclear.flatMap((u) => u.split(/\s+/)).map(bare).filter(Boolean));
+      const id = `L${lines.length + 1}`;
+      const spoken = l.spoken?.trim();
+      lines.push({
+        id,
+        text,
+        box: null,
+        confidence: null,
+        words: text.split(' ').map((w) => ({ text: w, box: null, confidence: null, uncertain: unclear.has(bare(w)) })),
+        ...(spoken && spoken !== text ? { spoken } : {}),
+      });
+      ids.push(id);
+    }
+    if (ids.length) paragraphs.push({ id: `P${paragraphs.length + 1}`, kind, lineIds: ids });
+  }
+  const words = lines.flatMap((l) => l.words);
+  return {
+    version: 1,
+    width: image.width,
+    height: image.height,
+    engine: page.model ? `${ONLINE_ENGINE}:${page.model}` : ONLINE_ENGINE,
+    language: page.language || null,
+    quality: image.quality,
+    lines,
+    paragraphs,
+    stats: {
+      lineCount: lines.length,
+      wordCount: words.length,
+      uncertainCount: words.filter((w) => w.uncertain).length,
+      meanConfidence: null,
+    },
+  };
+}
+
 /** Index lines by ID. */
 export function lineMap(doc: ReadingDocument): Map<string, DocLine> {
   return new Map(doc.lines.map((l) => [l.id, l]));
 }
 
+/** Maths and picture descriptions keep one written line per screen line. */
+export function keepsLineBreaks(kind: ParagraphKind): boolean {
+  return kind === 'math' || kind === 'figure';
+}
+
 /** The reflowed text of one paragraph. */
 export function paragraphText(doc: ReadingDocument, p: DocParagraph, lines = lineMap(doc)): string {
-  return joinLines(p.lineIds.map((id) => lines.get(id)?.text ?? ''));
+  const texts = p.lineIds.map((id) => lines.get(id)?.text ?? '');
+  return keepsLineBreaks(p.kind) ? texts.map((t) => t.trim()).filter(Boolean).join('\n') : joinLines(texts);
+}
+
+/**
+ * The text to read aloud for one paragraph: each line's spoken form when it
+ * has one (so "x²" is read as "x squared"), with pauses between maths lines.
+ */
+export function paragraphSpeech(doc: ReadingDocument, p: DocParagraph, lines = lineMap(doc)): string {
+  const texts = p.lineIds.map((id) => {
+    const l = lines.get(id);
+    return (l?.spoken || l?.text || '').trim();
+  });
+  if (p.kind === 'figure') return `Picture description. ${texts.filter(Boolean).join('. ')}`;
+  if (p.kind === 'math') return texts.filter(Boolean).join('. ');
+  return joinLines(texts);
 }
 
 /** Whole document as plain text, paragraphs separated by blank lines. */

@@ -13,6 +13,9 @@ The server reads the process environment only. [`api/.env.example`](../api/.env.
 | `OPENAI_REASONING_EFFORT` | `low` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `omit` to leave it out. Check the model page for supported values. |
 | `OPENAI_TIMEOUT_SECONDS` | `45` | Per request. |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `1600` | Includes reasoning tokens. |
+| `OPENAI_READ_MODEL` | same as `OPENAI_MODEL` | Model for reading photos of handwriting and maths (`POST /v1/read`). Must accept image input. |
+| `OPENAI_READ_TIMEOUT_SECONDS` | `90` | Per photo. |
+| `OPENAI_READ_MAX_OUTPUT_TOKENS` | `8000` | Enough for a dense page with spoken forms of the maths. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Override for testing. |
 | `YARNGPT_API_KEY` | (empty) | Enables spoken questions and spoken answers. Secret. |
 | `YARNGPT_BASE_URL` | `https://api.yarngpt.ai` | API host from the YarnGPT reference. Its quickstart shows `https://yarngpt.ai`; confirm with a real key. |
@@ -22,11 +25,13 @@ The server reads the process environment only. [`api/.env.example`](../api/.env.
 | `LUMA_CLIENT_TOKEN` | (empty) | If set, POST `/v1/*` requires header `X-Luma-Client`. It is visible in the APK: a speed bump, not a secret. |
 | `TRUST_PROXY` | `false` | `true` on Render so limits use the client IP from `X-Forwarded-For`. |
 | `PER_DEVICE_PER_MINUTE` / `PER_DEVICE_PER_DAY` | `8` / `80` | Paid requests per install ID (or IP). |
+| `DAILY_READ_LIMIT` | `150` | Photos read online (handwriting and maths) across all devices per UTC day. `0` disables the feature. |
 | `DAILY_ASK_LIMIT` / `DAILY_TRANSCRIBE_LIMIT` / `DAILY_SPEECH_LIMIT` | `400` / `100` / `100` | Paid calls across all devices per UTC day. `0` disables the feature. YarnGPT's quickstart mentions about 120 requests a day per key, so keep its two limits below that. |
 | `MAX_QUESTION_CHARS`, `MAX_LINE_CHARS`, `MAX_LINES`, `MAX_DOCUMENT_CHARS`, `MAX_HISTORY_TURNS`, `MAX_HISTORY_CHARS` | `600`, `600`, `400`, `16000`, `6`, `700` | Ask request limits (also sent to the app via `/v1/capabilities`). |
 | `MAX_ANSWER_WORDS` / `MAX_EXPLAIN_WORDS` | `110` / `170` | Answer length targets. |
 | `MAX_SPEECH_CHARS` | `1500` | Longest text sent to TTS. |
 | `MAX_AUDIO_BYTES` / `MAX_RECORDING_SECONDS` | `8388608` / `60` | Upload limits for spoken questions. |
+| `MAX_IMAGE_BYTES` | `6291456` | Upload limit for a photo sent for online reading. The app sends about 0.5–1.5 MB. |
 | `LUMA_PREVIEW_FIXTURES` | `false` | Labelled fixtures instead of providers, for UI testing. Refused when real keys are set. |
 | `LUMA_API_VERSION` | `0.1.0` | Reported by `/health`. |
 

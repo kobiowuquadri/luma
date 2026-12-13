@@ -12,6 +12,7 @@ import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -101,9 +102,24 @@ object Recognizer {
     val quality = ImageQuality.measure(image)
 
     // 7. Recognise text with the bundled Latin model.
+    // 8. Handwriting, pencil and shadowed pages often come out weak. Those
+    //    get a second read of a cleaned-up copy (see Enhance), and the better
+    //    of the two is kept. Printed pages that read well skip this.
     val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    var enhanced = false
     val result: Text = try {
-      recognizer.process(InputImage.fromBitmap(image, 0)).await()
+      val first = recognizer.process(InputImage.fromBitmap(image, 0)).await()
+      if (isWeak(first)) {
+        val second = readCleanCopy(recognizer, image)
+        if (second != null && score(second) > score(first) * 1.1) {
+          enhanced = true
+          second
+        } else {
+          first
+        }
+      } else {
+        first
+      }
     } catch (e: Exception) {
       throw RecognitionFailedException(e)
     } finally {
@@ -116,9 +132,56 @@ object Recognizer {
       .put("imageUri", Uri.fromFile(outFile).toString())
       .put("quality", quality.toJson())
       .put("blocks", blocksToJson(result))
+      .put("enhanced", enhanced)
       .put("durationMs", SystemClock.elapsedRealtime() - started)
     image.recycle()
     return json.toString()
+  }
+
+  /** The second read, or null when the phone cannot spare the memory or the read fails. */
+  private suspend fun readCleanCopy(recognizer: TextRecognizer, image: Bitmap): Text? {
+    val clean = try {
+      Enhance.document(image)
+    } catch (e: OutOfMemoryError) {
+      return null
+    }
+    return try {
+      recognizer.process(InputImage.fromBitmap(clean, 0)).await()
+    } catch (e: Exception) {
+      null
+    } finally {
+      clean.recycle()
+    }
+  }
+
+  private fun elementConfidence(e: Text.Element): Float {
+    val c = e.confidence
+    return if (c.isNaN() || c <= 0f) 0.5f else c
+  }
+
+  /** Nothing found, or the words found are mostly guesses. */
+  private fun isWeak(text: Text): Boolean {
+    var n = 0
+    var low = 0
+    var sum = 0f
+    for (b in text.textBlocks) for (l in b.lines) for (e in l.elements) {
+      val c = elementConfidence(e)
+      n++
+      sum += c
+      if (c < 0.6f) low++
+    }
+    if (n < 6) return true
+    return sum / n < 0.75f || low.toFloat() / n > 0.2f
+  }
+
+  /** Confident characters count most; long strings of low-confidence guesses count little. */
+  private fun score(text: Text): Float {
+    var s = 0f
+    for (b in text.textBlocks) for (l in b.lines) for (e in l.elements) {
+      val c = elementConfidence(e)
+      s += c * c * e.text.length
+    }
+    return s
   }
 
   private fun applyOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

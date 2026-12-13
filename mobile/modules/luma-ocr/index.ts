@@ -43,6 +43,8 @@ export interface RawRecognition {
   imageUri: string;
   quality: PhotoQuality;
   blocks: RawBlock[];
+  /** True when the text came from the second, cleaned-up read of a weak page. Missing in older builds. */
+  enhanced?: boolean;
   durationMs: number;
 }
 

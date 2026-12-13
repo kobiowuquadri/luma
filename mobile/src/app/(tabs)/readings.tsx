@@ -41,7 +41,7 @@ export default function ReadingsScreen() {
   };
 
   return (
-    <Screen title="Saved readings" scroll={false}>
+    <Screen title="Readings" tab scroll={false}>
       <FlatList
         data={filtered}
         keyExtractor={(r) => r.id}
@@ -66,7 +66,16 @@ export default function ReadingsScreen() {
             </AppText>
           </View>
         }
-        ListEmptyComponent={<AppText>{items.length ? 'No readings match.' : 'No saved readings yet. Scan a page to start.'}</AppText>}
+        ListEmptyComponent={
+          items.length ? (
+            <AppText>No readings match.</AppText>
+          ) : (
+            <View style={{ gap: t.space(3) }}>
+              <AppText>No saved readings yet. Scan a page to start.</AppText>
+              <Button icon="camera" label="Scan a page" onPress={() => router.navigate('/capture')} />
+            </View>
+          )
+        }
         renderItem={({ item }) => (
           <View style={{ borderWidth: 1, borderColor: t.palette.border, borderRadius: t.radius + 4, backgroundColor: t.palette.surface, overflow: 'hidden' }}>
             <Pressable
@@ -76,7 +85,9 @@ export default function ReadingsScreen() {
               accessibilityHint="Opens the reading"
               style={({ pressed }) => ({ padding: t.space(4), gap: t.space(1), backgroundColor: pressed ? t.palette.surfaceSunken : 'transparent' })}
             >
-              <AppText weight="bold">{item.title}</AppText>
+              <AppText weight="bold" numberOfLines={2}>
+                {item.title}
+              </AppText>
               <AppText variant="small" tone="muted" numberOfLines={2}>
                 {item.preview}
               </AppText>

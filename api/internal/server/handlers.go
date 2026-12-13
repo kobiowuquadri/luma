@@ -18,6 +18,7 @@ import (
 	"luma/api/internal/ask"
 	"luma/api/internal/guard"
 	"luma/api/internal/lang"
+	"luma/api/internal/pageread"
 )
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +75,12 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	} else if s.budget.Remaining("speech") <= 0 {
 		speech = featureCap{Reason: "daily_limit_reached"}
 	}
+	pageReading := featureCap{Available: s.reader != nil}
+	if !pageReading.Available {
+		pageReading.Reason = "not_configured"
+	} else if s.budget.Remaining("read") <= 0 {
+		pageReading = featureCap{Reason: "daily_limit_reached"}
+	}
 
 	langs := []languageCap{}
 	for _, l := range lang.All() {
@@ -104,6 +111,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 			"answers":       answers,
 			"transcription": transcription,
 			"speech":        speech,
+			"pageReading":   pageReading,
 		},
 		"languages": langs,
 		"limits": map[string]any{
@@ -116,11 +124,13 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 			"maxSpeechChars":      lim.MaxSpeechChars,
 			"maxAudioBytes":       lim.MaxAudioBytes,
 			"maxRecordingSeconds": lim.MaxRecordingSecs,
+			"maxImageBytes":       lim.MaxImageBytes,
 		},
 		"providers": map[string]any{
 			"answers":       "OpenAI",
 			"transcription": "YarnGPT",
 			"speech":        "YarnGPT",
+			"pageReading":   "OpenAI",
 		},
 	})
 }
@@ -428,6 +438,110 @@ func (s *Server) speech(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(audio)
+}
+
+// sniffImage identifies the photo format from its first bytes.
+func sniffImage(b []byte) (string, bool) {
+	switch {
+	case len(b) >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF:
+		return "image/jpeg", true
+	case len(b) >= 8 && string(b[:8]) == "\x89PNG\r\n\x1a\n":
+		return "image/png", true
+	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
+		return "image/webp", true
+	}
+	return "", false
+}
+
+// read transcribes a photo of handwriting, maths or a board. The app sends
+// it only when the student chooses online reading; the photo is passed to
+// the model and is not stored.
+func (s *Server) read(w http.ResponseWriter, r *http.Request) {
+	if s.reader == nil {
+		s.writeError(w, r, &apierr.Error{Kind: apierr.KindNotConfigured,
+			Message: "Reading handwriting and maths is not set up on this server yet. Offline reading still works."}, 0)
+		return
+	}
+	lim := s.cfg.Limits
+	r.Body = http.MaxBytesReader(w, r.Body, int64(lim.MaxImageBytes)+(64<<10))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		s.writeError(w, r, apierr.Invalid("Send the photo as multipart form data with an \"image\" file."), 0)
+		return
+	}
+	tooLarge := &apierr.Error{Kind: apierr.KindTooLarge,
+		Message: fmt.Sprintf("The photo is larger than %d MB. Take it again, or use offline reading.", lim.MaxImageBytes>>20)}
+	var image []byte
+	kind := pageread.KindPage
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if errors.As(err, new(*http.MaxBytesError)) {
+				s.writeError(w, r, tooLarge, 0)
+			} else {
+				s.writeError(w, r, apierr.Invalid("The upload could not be read."), 0)
+			}
+			return
+		}
+		switch part.FormName() {
+		case "image":
+			image, err = io.ReadAll(io.LimitReader(part, int64(lim.MaxImageBytes)+1))
+			if err != nil {
+				s.writeError(w, r, tooLargeOr(err, "The photo could not be read."), 0)
+				return
+			}
+			if len(image) > lim.MaxImageBytes {
+				s.writeError(w, r, tooLarge, 0)
+				return
+			}
+		case "kind":
+			v, _ := io.ReadAll(io.LimitReader(part, 16))
+			kind = pageread.NormalizeKind(string(v))
+		}
+		part.Close()
+	}
+	if len(image) == 0 {
+		s.writeError(w, r, apierr.Invalid("No photo was received. Take the photo again."), 0)
+		return
+	}
+	media, ok := sniffImage(image)
+	if !ok {
+		s.writeError(w, r, &apierr.Error{Kind: apierr.KindUnsupportedMedia, Message: "Send the photo as a JPEG, PNG or WebP image."}, 0)
+		return
+	}
+	ri := info(r)
+	ri.fields = append(ri.fields, "kind", kind, "image_bytes", len(image))
+
+	sum := sha256.Sum256(image)
+	_, ticket, ok := s.beginIdempotent(w, r, "read", hex.EncodeToString(sum[:])+"|"+kind)
+	if !ok {
+		return
+	}
+	if err := s.admit(r, "read"); err != nil {
+		ticket.Abort()
+		s.writeError(w, r, err, 0)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.OpenAIReadTimeout+5*time.Second)
+	defer cancel()
+	page, err := s.reader.ReadPage(ctx, image, media, kind)
+	if err != nil {
+		ticket.Abort()
+		s.writeError(w, r, err, 0)
+		return
+	}
+	res := pageread.Validate(page, lim)
+	res.Model = s.reader.Model()
+	ri.fields = append(ri.fields, "readable", res.Readable, "lines", res.LineCount, "truncated", res.Truncated)
+
+	body, _ := json.Marshal(res)
+	ticket.Complete(&guard.Response{Status: http.StatusOK, ContentType: "application/json; charset=utf-8", Body: body})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 // mode is "preview-fixtures" when labelled fixtures stand in for providers.

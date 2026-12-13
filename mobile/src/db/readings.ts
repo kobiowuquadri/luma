@@ -113,6 +113,20 @@ export async function insertReading(db: SQLiteDatabase, r: NewReading): Promise<
   );
 }
 
+/** Replace a reading's text, e.g. after reading its photo again online. */
+export async function replaceReadingText(db: SQLiteDatabase, id: string, r: { doc: ReadingDocument; plainText: string; title: string }): Promise<void> {
+  await db.runAsync(
+    'UPDATE readings SET document_json = ?, plain_text = ?, title = ?, line_count = ?, uncertain_count = ?, position_paragraph = 0, updated_at = ? WHERE id = ?',
+    JSON.stringify(r.doc),
+    r.plainText,
+    r.title,
+    r.doc.stats.lineCount,
+    r.doc.stats.uncertainCount,
+    Date.now(),
+    id,
+  );
+}
+
 export async function renameReading(db: SQLiteDatabase, id: string, title: string): Promise<void> {
   const clean = title.replace(/\s+/g, ' ').trim().slice(0, 120);
   if (!clean) return;

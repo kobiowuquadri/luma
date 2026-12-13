@@ -7,8 +7,9 @@ LUMA is hybrid: everything needed to read a page runs on the phone; only fresh A
  ─────────────────────────────────────────────          ─────────────────────────────────────
  Camera / gallery ─▶ LumaOcr (Kotlin)                   LUMA API (Go, Render)
                      • EXIF upright, metadata stripped    POST /v1/ask        ─▶ OpenAI Responses API
-                     • blur / glare / light check         POST /v1/transcribe ─▶ YarnGPT ASR (job + poll)
-                     • ML Kit v2, bundled Latin model     POST /v1/speech     ─▶ YarnGPT TTS (job + poll)
+                     • blur / glare / light check         POST /v1/read       ─▶ OpenAI vision (Ask LUMA to read it)
+                     • ML Kit v2, bundled Latin model     POST /v1/transcribe ─▶ YarnGPT ASR (job + poll)
+                     • weak page: clean-up + 2nd read     POST /v1/speech     ─▶ YarnGPT TTS (job + poll)
                    ─▶ layout.ts: reading order,           GET  /v1/capabilities  (per-language availability)
                       line IDs L1..Ln, paragraphs         GET  /health
                    ─▶ SQLite + app-private files
@@ -20,6 +21,7 @@ LUMA is hybrid: everything needed to read a page runs on the phone; only fresh A
 
 - **Text recognition**: `mobile/modules/luma-ocr` is a local Expo module that uses `com.google.mlkit:text-recognition:16.0.1`. That is the **bundled** Latin model, linked into the APK, so the first scan works in airplane mode. The Play Services variant (`play-services-mlkit-text-recognition`) downloads its model on first use and must not be used.
 - **Image handling**: the module decodes the photo, applies EXIF orientation, scales it to at most 3000 px (3600 px for boards) and saves an upright JPEG in `readings/<id>/source.jpg`. Re-encoding drops EXIF metadata, including GPS. Bounding boxes are in that saved image's pixels, so line outlines on the photo always line up.
+- **Hard pages, still offline**: when the first read is weak (fewer than 6 words, mean confidence below 0.75, or more than 20% of words below 0.6), `Enhance.kt` makes a greyscale copy with the lighting flattened (each pixel divided by a paper estimate from a max-filtered, blurred small copy) and the contrast stretched. ML Kit reads that copy too, and the read with more confident characters is kept. Printed pages that read well skip this. ML Kit still cannot read maths layout (fractions, powers, roots); the student can choose **Ask LUMA to read it** for that.
 - **Photo quality**: Laplacian variance (blur), mean luminance (dark), clipped-highlight share (glare). `src/ocr/advice.ts` turns these and the recognition confidence into retake instructions. Thresholds are deliberately conservative and should be tuned with real classroom photos.
 - **Reading document**: `src/ocr/layout.ts` orders blocks with a recursive XY-cut that treats full-width items as separators, so a title above two columns does not interleave them. It corrects for page tilt using the median line angle, numbers lines `L1..Ln`, builds paragraphs (splitting at list markers and large gaps) and marks words below 0.6 confidence as uncertain. Text is never corrected: names, dates, numbers and wording stay exactly as recognised.
 - **Storage**: SQLite (`luma.db`) holds readings, messages, drafts, settings and the UV cache. Media lives in `Paths.document/readings/<id>/`. Deleting a reading deletes the row (with cascades) and the folder, including its photo, answer audio and read-aloud audio. Android cloud backup is disabled (`allowBackup: false`).
@@ -32,6 +34,7 @@ The app talks only to the LUMA API. Provider keys never ship in the app.
 
 | Action | What the app sends | Where it goes |
 |---|---|---|
+| Ask LUMA to read it (only when the student chooses it, after the phone has read the page) | the upright, metadata-free photo (≤ 2,200 px, JPEG) and whether it is a page or board | LUMA API, then OpenAI (`input_image`, `store: false`). The server returns lines, a spoken form for maths and short descriptions of diagrams, keeps the result in memory up to 30 minutes for retries, and never writes the photo to disk |
 | Ask about this page | question, selected numbered lines (≤ 16,000 characters), last ≤ 6 turns, language | LUMA API, then OpenAI (`store: false`) |
 | Explain in my language | the chosen lines' IDs, numbered lines, optional note, language | LUMA API, then OpenAI |
 | Record question | the `.m4a` recording (≤ 60 s), language | LUMA API, then YarnGPT ASR. The recording is deleted from the phone after transcription. YarnGPT's docs say it keeps uploaded audio for up to 12 months |

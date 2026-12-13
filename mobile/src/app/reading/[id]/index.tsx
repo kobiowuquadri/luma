@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, TextInput, View, type ListViewToken } from 'react-native';
+import { ActivityIndicator, FlatList, TextInput, View, type ListViewToken } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { ApiError } from '@/ask/api';
 import { useOnline } from '@/ask/OnlineProvider';
 import { deleteReading, getReading, markOpened, renameReading, savePosition, type Reading } from '@/db/readings';
 import { announce } from '@/lib/a11y';
 import { formatWhen } from '@/lib/format';
+import { newRequestId } from '@/lib/ids';
 import { adviseCapture, type AdviceReason } from '@/ocr/advice';
-import { lineMap, paragraphIndexOfLine, paragraphText, type DocParagraph } from '@/ocr/layout';
+import { isOnlineDocument, lineMap, paragraphIndexOfLine, paragraphSpeech, paragraphText, type DocParagraph } from '@/ocr/layout';
+import { rereadOnline } from '@/ocr/scan';
 import { ProfileEditor } from '@/profile/ProfileEditor';
 import { ParagraphView } from '@/reader/ParagraphView';
-import { ToolbarButton } from '@/reader/ToolbarButton';
+import { Toolbar, ToolbarButton } from '@/reader/ToolbarButton';
 import { useReadAloud } from '@/reader/useReadAloud';
 import { useTheme } from '@/theme/ThemeProvider';
 import { AppText, fontStyle } from '@/ui/AppText';
 import { Button, IconButton } from '@/ui/Button';
-import { Banner } from '@/ui/parts';
+import { Banner, Card } from '@/ui/parts';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { languageLabel, toLanguageCode } from '@/voice/languages';
@@ -34,7 +37,8 @@ export default function ReaderScreen() {
   const [reading, setReading] = useState<Reading | null | undefined>(undefined);
   const [selected, setSelected] = useState<number | null>(null);
   const [highlight, setHighlight] = useState<string | null>(params.line ?? null);
-  const [sheet, setSheet] = useState<'display' | 'more' | 'rename' | 'delete' | null>(null);
+  const [sheet, setSheet] = useState<'display' | 'more' | 'rename' | 'delete' | 'reread' | null>(null);
+  const [reread, setReread] = useState<{ busy: boolean; error: string | null; requestId: string }>({ busy: false, error: null, requestId: newRequestId() });
   const [showSaved, setShowSaved] = useState(params.fresh === '1');
   const [showAdvice, setShowAdvice] = useState(!!params.advice);
   const [titleDraft, setTitleDraft] = useState('');
@@ -59,6 +63,7 @@ export default function ReaderScreen() {
   const doc = reading?.doc ?? null;
   const lines = useMemo(() => (doc ? lineMap(doc) : new Map()), [doc]);
   const texts = useMemo(() => (doc ? doc.paragraphs.map((p) => paragraphText(doc, p, lines)) : []), [doc, lines]);
+  const speeches = useMemo(() => (doc ? doc.paragraphs.map((p) => paragraphSpeech(doc, p, lines)) : []), [doc, lines]);
   const docLanguage = toLanguageCode(doc?.language) ?? 'en';
   const caps = online.caps;
   const ra = useReadAloud(id, doc, docLanguage, t.profile.speechRate, caps?.limits.maxSpeechChars ?? 1400);
@@ -135,11 +140,38 @@ export default function ReaderScreen() {
   const advice = showAdvice && params.advice && ADVICE_REASONS.includes(params.advice as AdviceReason) ? adviseCapture(doc.quality, doc.stats, reading.kind) : null;
   const onlineSpeech = caps?.languages.find((l) => l.code === docLanguage)?.speech.available === true && online.connected;
   const needs = ra.state.needsChoice;
+  const readOnline = isOnlineDocument(doc);
+  // Offline text that came out poorly is often handwriting or maths.
+  const weak = doc.stats.wordCount > 0 && (doc.stats.uncertainCount / doc.stats.wordCount > 0.25 || (doc.stats.meanConfidence ?? 1) < 0.62);
+  const canReread = !readOnline && online.pageReading.available && !!reading.imageUri;
+
+  const doReread = async () => {
+    ra.stop();
+    setReread((r) => ({ ...r, busy: true, error: null }));
+    announce('Sending the photo to Ask LUMA to read. This can take up to a minute.');
+    try {
+      const res = await rereadOnline(db, reading, reread.requestId);
+      const fresh = await getReading(db, id);
+      setReading(fresh);
+      topIndex.current = 0;
+      setSelected(null);
+      setHighlight(null);
+      setShowAdvice(false);
+      setSheet(null);
+      setReread({ busy: false, error: null, requestId: newRequestId() });
+      announce(`Ask LUMA read the page. ${res.lineCount} lines.`);
+    } catch (e) {
+      const message = e instanceof Error && e.message ? e.message : 'LUMA could not read the photo. Try again.';
+      const keepKey = e instanceof ApiError ? e.retryable && e.code !== 'idempotency_conflict' : true;
+      setReread((r) => ({ busy: false, error: message, requestId: keepKey ? r.requestId : newRequestId() }));
+      announce(message);
+    }
+  };
 
   const header = (
     <View style={{ gap: t.space(3), paddingBottom: t.space(2) }}>
       <AppText variant="small" tone="muted">
-        {reading.kind === 'board' ? 'Board' : 'Page'} · {doc.stats.lineCount} lines · Scanned {formatWhen(reading.createdAt)}
+        {reading.kind === 'board' ? 'Board' : 'Page'} · {doc.stats.lineCount} lines · {readOnline ? 'Read by Ask LUMA' : 'Read on this phone'} · {formatWhen(reading.createdAt)}
       </AppText>
       {showSaved ? (
         <Banner
@@ -158,6 +190,13 @@ export default function ReaderScreen() {
           action={{ label: 'Retake photo', icon: 'camera', onPress: () => router.replace({ pathname: '/scan', params: { source: 'camera', kind: reading.kind } }) }}
           secondaryAction={{ label: 'Keep this scan', onPress: () => setShowAdvice(false) }}
         />
+      ) : null}
+      {canReread && weak ? (
+        <Card tone="soft">
+          <AppText weight="bold">Handwriting or maths?</AppText>
+          <AppText>Many words were hard to read on this phone. You are online, so Ask LUMA can try to read the photo. It is better at handwriting, equations and diagrams.</AppText>
+          <Button icon="math" label="Ask LUMA to read it" onPress={() => setSheet('reread')} />
+        </Card>
       ) : null}
       {!advice && t.profile.markUncertainWords && doc.stats.uncertainCount > 0 ? (
         <Banner
@@ -198,7 +237,8 @@ export default function ReaderScreen() {
   return (
     <Screen
       title={reading.title}
-      kicker="Reading"
+      kicker={reading.kind === 'board' ? 'Board' : 'Reading'}
+      compactTitle
       scroll={false}
       actions={
         <>
@@ -207,18 +247,19 @@ export default function ReaderScreen() {
         </>
       }
       footer={
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: t.space(1) }}>
+        <Toolbar>
           <ToolbarButton
             icon={speaking ? 'stop' : 'speaker'}
-            label={speaking ? 'Stop reading' : 'Read aloud'}
+            label={speaking ? 'Stop' : 'Listen'}
+            a11yLabel={speaking ? 'Stop reading' : 'Read aloud'}
             active={speaking}
-            hint={speaking ? undefined : 'Reads the original text from the top of the screen'}
+            hint={speaking ? undefined : 'Reads the page aloud from the top of the screen'}
             onPress={() => (speaking ? ra.stop() : ra.start(selected ?? topIndex.current))}
           />
-          <ToolbarButton icon="question" label="Ask about this page" onPress={() => ask('question')} />
-          <ToolbarButton icon="explain" label="Explain in my language" onPress={() => ask('explain', selected)} />
-          <ToolbarButton icon="textSize" label="Display" hint="Text size, spacing and colours" onPress={() => setSheet('display')} />
-        </View>
+          <ToolbarButton icon="question" label="Ask" a11yLabel="Ask LUMA about this page" onPress={() => ask('question')} />
+          <ToolbarButton icon="explain" label="Explain" a11yLabel="Explain in my language" hint={selected != null ? 'Explains the paragraph you chose' : 'Explains the whole page'} onPress={() => ask('explain', selected)} />
+          <ToolbarButton icon="textSize" label="Display" a11yLabel="Display settings" hint="Text size, spacing and colours" onPress={() => setSheet('display')} />
+        </Toolbar>
       }
     >
       <FlatList
@@ -240,6 +281,7 @@ export default function ReaderScreen() {
               paragraph={item}
               lines={lines}
               text={texts[index]}
+              speech={speeches[index]}
               highlightLineId={highlight}
               selected={selected === index}
               speaking={ra.state.index === index && speaking}
@@ -266,7 +308,24 @@ export default function ReaderScreen() {
       <Sheet visible={sheet === 'more'} title="This reading" onClose={() => setSheet(null)}>
         <Button icon="pencil" variant="secondary" label="Rename" onPress={() => { setTitleDraft(reading.title); setSheet('rename'); }} />
         <Button icon="photo" variant="secondary" label="Original photo" onPress={() => { setSheet(null); openPhoto(); }} />
+        {canReread ? <Button icon="math" variant="secondary" label="Ask LUMA to read the photo" hint="Better for handwriting and maths. Uses the internet." onPress={() => setSheet('reread')} /> : null}
         <Button icon="trash" variant="danger" label="Delete this reading" onPress={() => setSheet('delete')} />
+      </Sheet>
+
+      <Sheet visible={sheet === 'reread'} title="Ask LUMA to read this photo?" onClose={() => (reread.busy ? undefined : setSheet(null))}>
+        <AppText>Your phone read this page without internet. Ask LUMA can read it again from the photo. It is better at handwriting, equations and diagrams, and reads maths aloud in words.</AppText>
+        <AppText>This sends the photo to the LUMA server, which asks OpenAI to read the writing. The LUMA server does not save the photo.</AppText>
+        <AppText>The new text replaces the text you have now. Answers and audio saved for this page are removed, because they no longer match.</AppText>
+        {reread.error ? <Banner tone="error" title="Not read yet" message={reread.error} /> : null}
+        {reread.busy ? (
+          <View accessibilityLiveRegion="polite" style={{ flexDirection: 'row', alignItems: 'center', gap: t.space(2) }}>
+            <ActivityIndicator color={t.palette.accent} />
+            <AppText tone="muted">Ask LUMA is reading the writing. This can take up to a minute.</AppText>
+          </View>
+        ) : null}
+        <Button icon="math" label={reread.error ? 'Try again' : 'Ask LUMA to read it'} busy={reread.busy} disabled={!online.connected} onPress={doReread} />
+        {!online.connected ? <AppText tone="muted">You are offline. Connect to the internet first.</AppText> : null}
+        <Button variant="secondary" label="Cancel" disabled={reread.busy} onPress={() => setSheet(null)} />
       </Sheet>
 
       <Sheet visible={sheet === 'rename'} title="Rename reading" onClose={() => setSheet(null)}>

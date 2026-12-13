@@ -8,7 +8,7 @@ export type IconName =
   | 'camera' | 'image' | 'board' | 'book' | 'eye' | 'sun' | 'globe' | 'speaker' | 'stop' | 'mic'
   | 'send' | 'question' | 'explain' | 'textSize' | 'back' | 'more' | 'trash' | 'pencil' | 'check'
   | 'close' | 'warning' | 'offline' | 'play' | 'zoomIn' | 'zoomOut' | 'photo' | 'bell' | 'info'
-  | 'chevron' | 'plus' | 'minus' | 'refresh' | 'lock' | 'line';
+  | 'chevron' | 'plus' | 'minus' | 'refresh' | 'lock' | 'line' | 'home' | 'settings' | 'math';
 
 interface Props {
   name: IconName;
@@ -120,6 +120,17 @@ export function Icon({ name, size = 24, color, strokeWidth = 2 }: Props) {
       break;
     case 'lock':
       body = (<><Rect {...p} x={5} y={10.5} width={14} height={10} rx={2} /><Path {...p} d="M8 10.5V8a4 4 0 0 1 8 0v2.5" /></>);
+      break;
+    case 'home':
+      body = (<><Path {...p} d="M3.5 11 12 4l8.5 7" /><Path {...p} d="M6 9.5V20h4.5v-5.5h3V20H18V9.5" /></>);
+      break;
+    case 'settings':
+      // Sliders, so it is not confused with a phone's own settings gear.
+      body = (<><Path {...p} d="M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20" /><Circle {...p} cx={15} cy={7} r={2.5} /><Circle {...p} cx={9} cy={17} r={2.5} /></>);
+      break;
+    case 'math':
+      // A square-root sign over x: handwriting and maths.
+      body = (<><Path {...p} d="M2.5 13h2.5l3 6.5L13 4.5h8.5" /><Path {...p} d="M14.5 10.5l5 5M19.5 10.5l-5 5" /></>);
       break;
     case 'line':
       // LUMA's mark: a tilted photographed line becoming a straight line of text.

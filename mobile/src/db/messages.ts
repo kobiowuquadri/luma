@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { LanguageCode } from '@/profile/profile';
-import { readingFileUri } from '@/lib/files';
+import { Directory } from 'expo-file-system';
+import { readingDir, readingFileUri } from '@/lib/files';
 
 export type MessageMode = 'question' | 'explain';
 
@@ -158,4 +159,22 @@ export async function saveReadAloudAudio(db: SQLiteDatabase, readingId: string, 
     audioFile,
     Date.now(),
   );
+}
+
+/**
+ * Remove saved answers, drafts and audio for a reading whose text was
+ * replaced: their line numbers and paragraphs no longer match.
+ */
+export async function clearReadingAnswers(db: SQLiteDatabase, readingId: string): Promise<void> {
+  await db.runAsync('DELETE FROM messages WHERE reading_id = ?', readingId);
+  await db.runAsync('DELETE FROM drafts WHERE reading_id = ?', readingId);
+  await db.runAsync('DELETE FROM read_aloud_audio WHERE reading_id = ?', readingId);
+  for (const sub of ['audio', 'read-aloud']) {
+    try {
+      const dir = new Directory(readingDir(readingId), sub);
+      if (dir.exists) dir.delete();
+    } catch {
+      // Orphaned audio files are harmless and removed with the reading.
+    }
+  }
 }

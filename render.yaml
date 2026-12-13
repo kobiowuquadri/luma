@@ -38,6 +38,8 @@ services:
         value: "100"
       - key: DAILY_SPEECH_LIMIT
         value: "100"
+      - key: DAILY_READ_LIMIT
+        value: "150"
       - key: PER_DEVICE_PER_MINUTE
         value: "8"
       - key: PER_DEVICE_PER_DAY

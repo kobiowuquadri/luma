@@ -21,18 +21,19 @@ export default function PrivacyScreen() {
     <Screen title="Privacy and about">
       <SectionTitle>Stays on this phone</SectionTitle>
       <Card>
-        <AppText>Your photos, the text LUMA reads from them, your saved readings, your vision profile and your SunSafe reminders. Reading happens on the phone and works in airplane mode.</AppText>
+        <AppText>Your photos, the text LUMA reads from them, your saved readings, your vision profile and your SunSafe reminders. Every scan is read on the phone, which works in airplane mode.</AppText>
         <AppText>LUMA keeps a copy of each photo in its own private folder and removes location details from it. Deleting a reading deletes its photo, answers and audio.</AppText>
         <AppText>You can start without an account. LUMA has no sign-in.</AppText>
       </Card>
 
       <SectionTitle>Sent only when you ask</SectionTitle>
       <Card>
-        <AppText>Ask about this page and Explain in my language send your question, numbered lines of text from the page and your last few questions and answers to the LUMA server. The server asks OpenAI to write the answer. Your photo is never sent.</AppText>
+        <AppText>Ask LUMA to read it sends the photo of that one page to the LUMA server, and only when you choose it. The server asks OpenAI to read the writing and sends the text back. The LUMA server does not save the photo. OpenAI may keep request data for a limited time under its API policy. Scans read on the phone never leave it.</AppText>
+        <AppText>Ask LUMA and Explain send your question, numbered lines of text from the page and your last few questions and answers to the LUMA server. The server asks OpenAI to write the answer. Your photo is not sent when you ask a question.</AppText>
         <AppText>Record question sends your recording through the LUMA server to YarnGPT to turn it into text. LUMA then deletes the recording from your phone. YarnGPT says it keeps uploaded audio for up to 12 months.</AppText>
         <AppText>Hear answer sends the answer text to YarnGPT to make audio. The audio is saved on your phone so it can play again offline.</AppText>
         <AppText>The SunSafe forecast sends only the coordinates of the city you choose to Open-Meteo.</AppText>
-        <AppText>The LUMA server keeps a finished answer in memory for up to 30 minutes, so a retry does not pay twice, and then forgets it. It does not write your questions, page text or recordings to disk, and its logs leave them out. The app sends a random ID for this phone so the server can limit how many questions one phone sends per day.</AppText>
+        <AppText>The LUMA server keeps a finished answer or page reading in memory for up to 30 minutes, so a retry does not pay twice, and then forgets it. It does not write your photos, questions, page text or recordings to disk, and its logs leave them out. The app sends a random ID for this phone so the server can limit how many questions one phone sends per day.</AppText>
       </Card>
 
       <SectionTitle>About this app</SectionTitle>

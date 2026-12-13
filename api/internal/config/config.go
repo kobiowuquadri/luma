@@ -24,12 +24,15 @@ type Limits struct {
 	MaxSpeechChars     int `json:"maxSpeechChars"`
 	MaxAudioBytes      int `json:"maxAudioBytes"`
 	MaxRecordingSecs   int `json:"maxRecordingSeconds"`
+	MaxImageBytes      int `json:"maxImageBytes"`
 	MaxOutputTokens    int `json:"-"`
+	ReadOutputTokens   int `json:"-"`
 	PerDevicePerMinute int `json:"perDevicePerMinute"`
 	PerDevicePerDay    int `json:"perDevicePerDay"`
 	DailyAsk           int `json:"-"`
 	DailyTranscribe    int `json:"-"`
 	DailySpeech        int `json:"-"`
+	DailyRead          int `json:"-"`
 }
 
 // Config is the full service configuration.
@@ -50,6 +53,10 @@ type Config struct {
 	OpenAIModel           string
 	OpenAIReasoningEffort string
 	OpenAITimeout         time.Duration
+	// OpenAIReadModel reads photos of handwriting and maths. It must accept
+	// image input. Defaults to OpenAIModel.
+	OpenAIReadModel   string
+	OpenAIReadTimeout time.Duration
 
 	YarnKey      string
 	YarnBaseURL  string
@@ -98,6 +105,7 @@ func Load(getenv func(string) string) (Config, error) {
 		OpenAIModel:           str("OPENAI_MODEL", "gpt-6-luna"),
 		OpenAIReasoningEffort: strings.ToLower(str("OPENAI_REASONING_EFFORT", "low")),
 		OpenAITimeout:         secs("OPENAI_TIMEOUT_SECONDS", 45, 5, 120),
+		OpenAIReadTimeout:     secs("OPENAI_READ_TIMEOUT_SECONDS", 90, 10, 240),
 
 		YarnKey:     str("YARNGPT_API_KEY", ""),
 		YarnBaseURL: strings.TrimRight(str("YARNGPT_BASE_URL", "https://api.yarngpt.ai"), "/"),
@@ -116,14 +124,19 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxSpeechChars:     num("MAX_SPEECH_CHARS", 1500, 100, 15000),
 			MaxAudioBytes:      num("MAX_AUDIO_BYTES", 8<<20, 64<<10, 64<<20),
 			MaxRecordingSecs:   num("MAX_RECORDING_SECONDS", 60, 5, 600),
+			MaxImageBytes:      num("MAX_IMAGE_BYTES", 6<<20, 256<<10, 32<<20),
 			MaxOutputTokens:    num("OPENAI_MAX_OUTPUT_TOKENS", 1600, 64, 32000),
+			ReadOutputTokens:   num("OPENAI_READ_MAX_OUTPUT_TOKENS", 8000, 500, 64000),
 			PerDevicePerMinute: num("PER_DEVICE_PER_MINUTE", 8, 1, 1000),
 			PerDevicePerDay:    num("PER_DEVICE_PER_DAY", 80, 1, 100000),
 			DailyAsk:           num("DAILY_ASK_LIMIT", 400, 0, 1000000),
 			DailyTranscribe:    num("DAILY_TRANSCRIBE_LIMIT", 100, 0, 1000000),
 			DailySpeech:        num("DAILY_SPEECH_LIMIT", 100, 0, 1000000),
+			DailyRead:          num("DAILY_READ_LIMIT", 150, 0, 1000000),
 		},
 	}
+
+	c.OpenAIReadModel = str("OPENAI_READ_MODEL", c.OpenAIModel)
 
 	switch c.OpenAIReasoningEffort {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
@@ -166,6 +179,10 @@ func Load(getenv func(string) string) (Config, error) {
 
 // AnswersConfigured reports whether the answer model can be called.
 func (c Config) AnswersConfigured() bool { return c.OpenAIKey != "" && c.OpenAIModel != "" }
+
+// PageReadingConfigured reports whether photos of handwriting and maths can
+// be read. It uses the same OpenAI key as answers.
+func (c Config) PageReadingConfigured() bool { return c.OpenAIKey != "" && c.OpenAIReadModel != "" }
 
 // YarnConfigured reports whether YarnGPT can be called.
 func (c Config) YarnConfigured() bool { return c.YarnKey != "" }

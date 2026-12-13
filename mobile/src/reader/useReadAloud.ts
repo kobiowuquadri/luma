@@ -7,7 +7,7 @@ import { getReadAloudAudio, saveReadAloudAudio } from '@/db/messages';
 import { announce } from '@/lib/a11y';
 import { readingFile } from '@/lib/files';
 import { newRequestId } from '@/lib/ids';
-import { paragraphText, lineMap, type ReadingDocument } from '@/ocr/layout';
+import { paragraphSpeech, lineMap, type ReadingDocument } from '@/ocr/layout';
 import type { LanguageCode } from '@/profile/profile';
 import { chooseVoice, type VoiceChoice } from '@/voice/deviceVoices';
 import { languageLabel } from '@/voice/languages';
@@ -84,7 +84,7 @@ export function useReadAloud(readingId: string, doc: ReadingDocument | null, lan
           return;
         }
         setState({ status: 'speaking', index: i, mode: 'device', needsChoice: null, error: null });
-        Speech.speak(paragraphText(doc, doc.paragraphs[i], lines), {
+        Speech.speak(paragraphSpeech(doc, doc.paragraphs[i], lines), {
           voice,
           rate,
           onDone: () => next(i + 1),
@@ -105,7 +105,7 @@ export function useReadAloud(readingId: string, doc: ReadingDocument | null, lan
       await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false }).catch(() => {});
       for (let i = from; i < doc.paragraphs.length; i++) {
         const p = doc.paragraphs[i];
-        const parts = chunks(paragraphText(doc, p, lines), maxSpeechChars);
+        const parts = chunks(paragraphSpeech(doc, p, lines), maxSpeechChars);
         for (let c = 0; c < parts.length; c++) {
           if (my !== token.current) return;
           const key = `${p.id}-${c}`;

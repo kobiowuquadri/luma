@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RawBlock, RawLine, RawRecognition } from '../../modules/luma-ocr';
-import { buildDocument, documentText, paragraphText, rotateBox, suggestTitle, UNCERTAIN_BELOW } from './layout.ts';
+import { buildDocument, buildOnlineDocument, documentText, isOnlineDocument, paragraphSpeech, paragraphText, rotateBox, suggestTitle, UNCERTAIN_BELOW, type OnlinePage } from './layout.ts';
 
 function line(text: string, left: number, top: number, right: number, bottom: number, confidence = 0.95, angle = 0): RawLine {
   const words = text.split(' ');
@@ -134,4 +134,57 @@ test('suggests a title from the first meaningful line', () => {
   const doc = buildDocument(raw([block([line('— —', 100, 40, 200, 60)]), block([line('SS2 Biology Handout 3', 100, 100, 600, 130)])]), 'test');
   assert.equal(suggestTitle(doc, 'Scan'), 'SS2 Biology Handout 3');
   assert.equal(suggestTitle(buildDocument(raw([]), 'test'), 'Scan, 20 Nov'), 'Scan, 20 Nov');
+});
+
+const handwritten: OnlinePage = {
+  readable: true,
+  title: 'Quadratic equations',
+  language: 'en',
+  lineCount: 5,
+  truncated: false,
+  model: 'gpt-6-luna',
+  blocks: [
+    { kind: 'heading', lines: [{ text: 'Quadratic equations', unclear: [] }] },
+    { kind: 'text', lines: [{ text: 'Solve by factorisaton:', unclear: ['factorisaton'] }] },
+    {
+      kind: 'math',
+      lines: [
+        { text: 'x² + 5x + 6 = 0', spoken: 'x squared plus 5 x plus 6 equals 0', unclear: [] },
+        { text: '(x + 2)(x + 3) = 0', unclear: [] },
+      ],
+    },
+    { kind: 'figure', lines: [{ text: 'Diagram: a parabola crossing the x-axis at −2 and −3.', unclear: [] }] },
+    { kind: 'poem', lines: [{ text: '   ', unclear: [] }] },
+  ],
+};
+
+test('online pages become numbered lines with maths kept line by line', () => {
+  const doc = buildOnlineDocument(handwritten, { width: 1600, height: 2100, quality: null });
+  assert.equal(doc.lines.length, 5);
+  assert.deepEqual(doc.lines.map((l) => l.id), ['L1', 'L2', 'L3', 'L4', 'L5']);
+  assert.deepEqual(doc.paragraphs.map((p) => p.kind), ['heading', 'text', 'math', 'figure']);
+  assert.ok(doc.lines.every((l) => l.box === null));
+  assert.ok(isOnlineDocument(doc));
+  assert.equal(doc.engine, 'online:gpt-6-luna');
+  assert.equal(doc.language, 'en');
+  // Guessed words are marked uncertain, like low-confidence words offline.
+  assert.equal(doc.stats.uncertainCount, 1);
+  assert.equal(doc.lines[1].words.find((w) => w.uncertain)?.text, 'factorisaton:');
+  const lines = new Map(doc.lines.map((l) => [l.id, l]));
+  assert.equal(paragraphText(doc, doc.paragraphs[2], lines), 'x² + 5x + 6 = 0\n(x + 2)(x + 3) = 0');
+  assert.equal(paragraphSpeech(doc, doc.paragraphs[2], lines), 'x squared plus 5 x plus 6 equals 0. (x + 2)(x + 3) = 0');
+  assert.match(paragraphSpeech(doc, doc.paragraphs[3], lines), /^Picture description\. Diagram:/);
+});
+
+test('an unreadable online page has no text', () => {
+  const doc = buildOnlineDocument({ ...handwritten, readable: false }, { width: 10, height: 10, quality: null });
+  assert.equal(doc.stats.wordCount, 0);
+  assert.equal(doc.language, 'en');
+  assert.equal(buildOnlineDocument({ ...handwritten, language: '' }, { width: 1, height: 1, quality: null }).language, null);
+});
+
+test('offline documents speak their text unchanged', () => {
+  const doc = buildDocument(raw([block([line('Photosynthesis makes food.', 50, 100, 900, 140)])]), 'mlkit');
+  assert.equal(isOnlineDocument(doc), false);
+  assert.equal(paragraphSpeech(doc, doc.paragraphs[0]), 'Photosynthesis makes food.');
 });

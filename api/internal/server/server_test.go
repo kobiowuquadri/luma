@@ -16,6 +16,7 @@ import (
 	"luma/api/internal/apierr"
 	"luma/api/internal/ask"
 	"luma/api/internal/config"
+	"luma/api/internal/pageread"
 )
 
 // Test fixtures. These fakes stand in for OpenAI and YarnGPT in automated
@@ -49,6 +50,21 @@ func (f *fakeYarn) Synthesize(ctx context.Context, key, text, voice string) ([]b
 	return []byte("ID3fake"), "audio/mpeg", f.err
 }
 
+type fakeReader struct {
+	calls int32
+	kind  string
+	media string
+	page  pageread.ModelPage
+	err   error
+}
+
+func (f *fakeReader) ReadPage(ctx context.Context, image []byte, mediaType, kind string) (pageread.ModelPage, error) {
+	atomic.AddInt32(&f.calls, 1)
+	f.kind, f.media = kind, mediaType
+	return f.page, f.err
+}
+func (f *fakeReader) Model() string { return "test-vision" }
+
 type fakeVoices struct {
 	voices map[string]string
 	asr    map[string]bool
@@ -72,6 +88,7 @@ type env struct {
 	handler  http.Handler
 	answerer *fakeAnswerer
 	yarn     *fakeYarn
+	reader   *fakeReader
 	logs     *bytes.Buffer
 }
 
@@ -85,6 +102,9 @@ func newEnv(t *testing.T, mutate func(*config.Config, *Deps)) *env {
 	e := &env{t: t, logs: logs,
 		answerer: &fakeAnswerer{ans: ask.ModelAnswer{Answer: "Submit it on Friday, 21 November 2026.", AnswerInPage: true, SourceLineIDs: []string{"L5", "L42"}}},
 		yarn:     &fakeYarn{transcript: "When is the assignment due?"},
+		reader: &fakeReader{page: pageread.ModelPage{Readable: true, Title: "Simultaneous equations", Language: "en", Blocks: []pageread.ModelBlock{
+			{Kind: "math", Lines: []pageread.ModelLine{{Text: secretMath, Spoken: "2 x plus y equals 7", UnclearWords: []string{}}}},
+		}}},
 	}
 	d := Deps{
 		Config:      cfg,
@@ -93,6 +113,7 @@ func newEnv(t *testing.T, mutate func(*config.Config, *Deps)) *env {
 		Transcriber: e.yarn,
 		Synthesizer: e.yarn,
 		Voices:      fakeVoices{voices: map[string]string{"en": "umar", "yo": "idera"}, asr: map[string]bool{"en": true, "yo": true}},
+		Reader:      e.reader,
 	}
 	if mutate != nil {
 		mutate(&cfg, &d)
@@ -161,7 +182,7 @@ func TestHealth(t *testing.T) {
 
 func TestMissingCredentialsLeaveHonestUnavailableState(t *testing.T) {
 	e := newEnv(t, func(c *config.Config, d *Deps) {
-		d.Answerer, d.Transcriber, d.Synthesizer, d.Voices = nil, nil, nil, nil
+		d.Answerer, d.Transcriber, d.Synthesizer, d.Voices, d.Reader = nil, nil, nil, nil, nil
 	})
 	rec := e.do("GET", "/v1/capabilities", nil, nil)
 	if rec.Code != 200 {
@@ -188,6 +209,10 @@ func TestMissingCredentialsLeaveHonestUnavailableState(t *testing.T) {
 	}
 	if rec := e.do("GET", "/health", nil, nil); rec.Code != 200 {
 		t.Fatal("health must work without credentials")
+	}
+	body, ct := multipartImage(t, jpeg, "page")
+	if rec := e.do("POST", "/v1/read", body, map[string]string{"Content-Type": ct}); rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != "not_configured" {
+		t.Errorf("/v1/read = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -473,5 +498,81 @@ func TestPreviewFixturesModeIsReported(t *testing.T) {
 	e = newEnv(t, nil)
 	if rec := e.do("GET", "/v1/capabilities", nil, nil); !strings.Contains(rec.Body.String(), `"mode":"live"`) {
 		t.Fatalf("live mode not reported: %s", rec.Body.String())
+	}
+}
+
+const secretMath = "2x + y = 7"
+
+var jpeg = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{7}, 64)...)
+
+func multipartImage(t *testing.T, image []byte, kind string) (*bytes.Buffer, string) {
+	t.Helper()
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	_ = mw.WriteField("kind", kind)
+	fw, _ := mw.CreateFormFile("image", "page.jpg")
+	_, _ = fw.Write(image)
+	_ = mw.Close()
+	return &b, mw.FormDataContentType()
+}
+
+func TestReadReturnsCheckedPageAndRetryDoesNotPayTwice(t *testing.T) {
+	e := newEnv(t, nil)
+	for i := 0; i < 2; i++ {
+		body, ct := multipartImage(t, jpeg, "board")
+		rec := e.do("POST", "/v1/read", body, map[string]string{"Content-Type": ct, "Idempotency-Key": "read-key-0001"})
+		if rec.Code != 200 {
+			t.Fatalf("attempt %d = %d %s", i, rec.Code, rec.Body.String())
+		}
+		var res pageread.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if !res.Readable || res.LineCount != 1 || res.Blocks[0].Kind != "math" || res.Blocks[0].Lines[0].Spoken == "" || res.Model != "test-vision" {
+			t.Fatalf("result = %+v", res)
+		}
+	}
+	if e.reader.calls != 1 || e.reader.kind != "board" || e.reader.media != "image/jpeg" {
+		t.Fatalf("calls = %d kind = %q media = %q", e.reader.calls, e.reader.kind, e.reader.media)
+	}
+	if strings.Contains(e.logs.String(), secretMath) {
+		t.Fatal("logs contain transcribed text")
+	}
+}
+
+func TestReadRejectsBadUploads(t *testing.T) {
+	e := newEnv(t, func(c *config.Config, d *Deps) { c.Limits.MaxImageBytes = 256 << 10 })
+	body, ct := multipartImage(t, []byte("not an image at all"), "page")
+	if rec := e.do("POST", "/v1/read", body, map[string]string{"Content-Type": ct}); rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("text upload = %d %s", rec.Code, rec.Body.String())
+	}
+	big := append([]byte{0xFF, 0xD8, 0xFF}, bytes.Repeat([]byte{1}, 300<<10)...)
+	body, ct = multipartImage(t, big, "page")
+	if rec := e.do("POST", "/v1/read", body, map[string]string{"Content-Type": ct}); rec.Code != http.StatusRequestEntityTooLarge || errorCode(t, rec) != "payload_too_large" {
+		t.Errorf("large upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.do("POST", "/v1/read", strings.NewReader("{}"), jsonHeaders); rec.Code != 400 {
+		t.Errorf("json body = %d", rec.Code)
+	}
+	if e.reader.calls != 0 {
+		t.Fatalf("bad uploads must not reach the model, calls = %d", e.reader.calls)
+	}
+}
+
+func TestReadUnreadablePhotoIsNotAnError(t *testing.T) {
+	e := newEnv(t, nil)
+	e.reader.page = pageread.ModelPage{Readable: false}
+	body, ct := multipartImage(t, jpeg, "page")
+	rec := e.do("POST", "/v1/read", body, map[string]string{"Content-Type": ct})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"readable":false`) {
+		t.Fatalf("= %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCapabilitiesReportPageReading(t *testing.T) {
+	e := newEnv(t, nil)
+	rec := e.do("GET", "/v1/capabilities", nil, nil)
+	if !strings.Contains(rec.Body.String(), `"pageReading":{"available":true}`) || !strings.Contains(rec.Body.String(), `"maxImageBytes":6291456`) {
+		t.Fatalf("capabilities = %s", rec.Body.String())
 	}
 }
