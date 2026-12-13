@@ -112,6 +112,46 @@ func TestSynthesizeDownloadsWithoutLeakingKey(t *testing.T) {
 	}
 }
 
+// YarnGPT serves the signed audio link from the API host itself. Storage
+// rejects a request that carries both the signature and the API key, so the
+// key must not be sent to it.
+func TestSignedLinkOnAPIHostIsFetchedWithoutKey(t *testing.T) {
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tts":
+			if r.Header.Get("Authorization") == "" {
+				t.Error("API route called without the key")
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"job_id":"tts-7","status":"queued"}`)
+		case r.URL.Path == "/api/v1/status/tts-7":
+			_, _ = io.WriteString(w, `{"status":"completed","percentage":100,"audio_url":"`+srvURL+`/yarngpt/yarns/p/tts-7/attempt-1.mp3?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc"}`)
+		case r.URL.Path == "/yarngpt/yarns/p/tts-7/attempt-1.mp3":
+			if r.Header.Get("Authorization") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `<Error><Code>InvalidRequest</Code><Message>request has multiple authentication types</Message></Error>`)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = io.WriteString(w, "ID3-signed-bytes")
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	audio, ct, err := fastClient(srv.URL).Synthesize(context.Background(), "req-abcdefgh", "Dis page dey talk about software.", "idera")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(audio) != "ID3-signed-bytes" || ct != "audio/mpeg" {
+		t.Fatalf("audio = %q ct = %q", audio, ct)
+	}
+}
+
 func TestSubmitReplaysAfterAlreadyExists(t *testing.T) {
 	var posts int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +191,7 @@ func TestErrorMapping(t *testing.T) {
 		{404, `{"error":{"code":"VOICE_NOT_FOUND"}}`, apierr.KindLanguageUnavailable},
 		{503, `{"error":{"code":"SERVICE_UNAVAILABLE"}}`, apierr.KindProviderUnavailable},
 		{504, `{"error":{"code":"PROVIDER_TIMEOUT"}}`, apierr.KindProviderTimeout},
+		{422, `{"error":{"code":"INPUT_TOO_SHORT","details":{"minimum":20,"unit":"characters"}}}`, apierr.KindProviderRejected},
 	}
 	for _, tc := range cases {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -259,8 +259,12 @@ func jobFailed(st jobStatus) error {
 	return e
 }
 
-// download fetches the signed audio URL. The API key is only sent when the
-// URL is on the API host itself, never to a third-party storage host.
+// download fetches the audio URL. A finished job's audio_url is a pre-signed
+// storage link (X-Amz-* query parameters), served from the API host itself
+// (https://api.yarngpt.ai/yarngpt/yarns/...). The signature is its only
+// credential: storage rejects a request that also carries the API key
+// ("request has multiple authentication types"). So the key is sent only to
+// the API's own /api/ routes, never to a signed link or another host.
 func (c *Client) download(ctx context.Context, audioURL string) ([]byte, string, error) {
 	base, _ := url.Parse(c.baseURL)
 	u, err := url.Parse(audioURL)
@@ -275,7 +279,7 @@ func (c *Client) download(ctx context.Context, audioURL string) ([]byte, string,
 	if err != nil {
 		return nil, "", err
 	}
-	if base != nil && base.Host == u.Host {
+	if base != nil && base.Host == u.Host && strings.HasPrefix(u.Path, "/api/") {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 	resp, err := c.http.Do(req)
@@ -320,6 +324,10 @@ func mapHTTPError(resp *http.Response, raw []byte) error {
 		e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"))
 	case resp.StatusCode == http.StatusRequestEntityTooLarge || code == "TEXT_TOO_LONG":
 		e.Kind = apierr.KindTooLarge
+	case code == "INPUT_TOO_SHORT":
+		// TTS needs at least 20 chargeable characters.
+		e.Kind = apierr.KindProviderRejected
+		e.Message = "This answer is too short for LUMA's voice."
 	case code == "IDEMPOTENCY_KEY_REUSED":
 		e.Kind = apierr.KindIdempotencyConflict
 	case resp.StatusCode == http.StatusGatewayTimeout || code == "PROVIDER_TIMEOUT":
