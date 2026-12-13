@@ -69,6 +69,10 @@ async function call(path: string, init: RequestInit & { timeoutMs: number; idemp
     if (controller.signal.aborted) {
       throw new ApiError('timeout', 'LUMA took too long to respond. Your question is kept. Try again.', true);
     }
+    // Errors raised before sending (for example an unsupported upload body)
+    // also land here; log them in development so they are not mistaken for
+    // a lost connection.
+    if (__DEV__) console.warn(`LUMA request to ${path} failed before a response`, e);
     throw new ApiError('network', "Can't reach LUMA. Check your internet connection, then try again. Reading still works offline.", true);
   } finally {
     clearTimeout(timer);
@@ -168,10 +172,19 @@ export async function ask(req: AskRequest, idempotencyKey: string): Promise<AskR
   }
 }
 
+/**
+ * A file to upload in FormData. Expo's fetch (the global fetch since SDK 52)
+ * reads file parts through their bytes(); it does not support React Native's
+ * { uri, name, type } descriptors and throws before sending anything.
+ * expo-file-system's File provides bytes(), name and type.
+ */
+function uploadFile(uri: string): File {
+  return new File(uri.includes('://') ? uri : `file://${uri}`);
+}
+
 export async function transcribe(recordingUri: string, language: LanguageCode, idempotencyKey: string): Promise<{ transcript: string; empty: boolean }> {
   const form = new FormData();
-  // React Native's FormData accepts a file descriptor object.
-  form.append('audio', { uri: recordingUri, name: 'question.m4a', type: 'audio/mp4' } as unknown as Blob);
+  form.append('audio', uploadFile(recordingUri) as unknown as Blob, 'question.m4a');
   form.append('language', language);
   const res = await call('/v1/transcribe', { method: 'POST', body: form, timeoutMs: 100000, idempotencyKey });
   try {
@@ -187,7 +200,7 @@ export async function transcribe(recordingUri: string, language: LanguageCode, i
  */
 export async function readPage(image: File, kind: 'page' | 'board', idempotencyKey: string): Promise<OnlinePage> {
   const form = new FormData();
-  form.append('image', { uri: image.uri, name: 'page.jpg', type: 'image/jpeg' } as unknown as Blob);
+  form.append('image', image as unknown as Blob, 'page.jpg');
   form.append('kind', kind);
   const res = await call('/v1/read', { method: 'POST', body: form, timeoutMs: 150000, idempotencyKey });
   try {
